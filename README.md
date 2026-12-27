@@ -1,5 +1,7 @@
 # Mini CMS / Content Manager
 
+[![CI](https://github.com/1001adrian/mini-cms/actions/workflows/ci.yml/badge.svg)](https://github.com/1001adrian/mini-cms/actions/workflows/ci.yml)
+
 > **About this project:** This is a teaching/study project created and evolved
 > in December 2026 as portfolio material. It is based on topics commonly
 > taught in Brazilian programming courses and on subjects I teach (web
