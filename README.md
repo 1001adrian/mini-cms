@@ -1,17 +1,68 @@
-# Mini CMS / Content Manager
+<div align="center">
 
-[![CI](https://github.com/1001adrian/mini-cms/actions/workflows/ci.yml/badge.svg)](https://github.com/1001adrian/mini-cms/actions/workflows/ci.yml)
+# 📰 Mini CMS
 
-> **About this project:** This is a teaching/study project created and evolved
-> in December 2026 as portfolio material. It is based on topics commonly
-> taught in Brazilian programming courses and on subjects I teach (web
-> programming, REST APIs, relational databases and C# for beginners). It is
-> not production software, has no clients, and was not developed over months.
+### Editorial publishing — drafts, slugs, taxonomy, search and static export.
 
-A small content manager over SQLite, written with the Python standard
-library only (no third-party dependencies). It reflects, at teaching scale,
-the CMS configuration and content management work I did professionally with
-Plone in the Brazilian federal government.
+[![CI](https://github.com/1001adrian/mini-cms/actions/workflows/ci.yml/badge.svg)](https://github.com/1001adrian/mini-cms/actions/workflows/ci.yml) ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white) ![34 tests](https://img.shields.io/badge/tests-34%20passing-brightgreen) ![Zero dependencies](https://img.shields.io/badge/dependencies-none%20(stdlib%20only)-blue) ![DDD + Object Calisthenics](https://img.shields.io/badge/design-DDD%20%2B%20Object%20Calisthenics-purple)
+
+</div>
+
+A content manager is where small design decisions compound: how slugs are
+derived, what publishing stamps, what a search may see, what an import must
+reject. This mini CMS gets those decisions right — **draft/published
+lifecycle, unique accent-folded slugs, tags and categories, accent-insensitive
+search, pagination, strict JSON import/export and static HTML export** — over
+SQLite with **zero dependencies**, a **DDD editorial-publishing core** shaped
+by **Object Calisthenics**, **34 tests** and CI on every push. It reflects, at
+teaching scale, the CMS configuration and content management work I did
+professionally with Plone in the Brazilian federal government.
+
+**✨ Highlights**
+
+- 📝 **A real editorial lifecycle** — drafts stay invisible to search and
+  export; publishing stamps `published_at`, unpublishing clears it
+- 🔗 **Slugs that behave** — `Serviço Digital!` becomes `servico-digital`;
+  collisions get suffixes, even on import and under database races
+- 🏷️ **Taxonomy with normalization** — tags slugified and deduplicated,
+  categories deduplicated case- and accent-insensitively
+- 🔎 **Search in Portuguese** — `cidadao` finds `cidadão`, across title, body,
+  tags and categories
+- 📦 **Strict, atomic import** — a malformed JSON file inserts nothing;
+  multi-step writes run in transactions
+- 🌐 **Static HTML export** — index plus one page per published post, all
+  user text escaped
+
+## 🏗️ Architecture
+
+```mermaid
+flowchart TD
+    CLI["Interface — cms.py<br/>argparse CLI · public API"] --> App["Application — cms_application.py<br/>EditorialService · clock · domain events"]
+    App --> Domain["Domain — cms_domain.py<br/>Post aggregate · Slug · Taxonomy · value objects"]
+    App --> Port["Port — PostRepository"]
+    Port --> Infra["Infrastructure — cms_repository.py<br/>SQLite · in-memory · schema migration"]
+    App --> Export["Infrastructure — cms_export.py<br/>JSON codec · static HTML exporter"]
+```
+
+## ⚡ Try it in 30 seconds
+
+```bash
+python3 cms.py demo
+python3 cms.py create --db cms.db --title "Serviço Digital" --body "Atendimento ao cidadão" --tag governo --category "Notícias" --publish
+python3 cms.py list --db cms.db --status published
+python3 cms.py export-html --db cms.db site/
+python3 -m unittest discover -v
+```
+
+> **📌 About this project — proudly, and honestly.** Built in **December
+> 2026** as a teaching/study project and portfolio piece, drawing on subjects
+> I teach (web programming, REST APIs, relational databases, C# for
+> beginners) and on my professional CMS experience. It is not production
+> software, has no clients, and was not developed over months. The point is
+> the engineering on display: read the code and judge the design, the tests
+> and the trade-offs for yourself.
+
+---
 
 ## Features
 
