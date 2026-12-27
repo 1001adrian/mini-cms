@@ -2,7 +2,7 @@ from argparse import ArgumentParser
 from sys import argv, stderr
 
 from cms_export import HtmlExportResult, HtmlExporter, JsonCodec
-from cms_models import (
+from cms_domain import (
     Body,
     Categories,
     Category,
@@ -13,8 +13,16 @@ from cms_models import (
     PostCollection,
     PostIdentifier,
     PublicationStatus,
+    PostCreated,
+    PostImported,
+    PostNotFound,
+    PostPublished,
+    PostSearch,
+    PostUnpublished,
     PublishedPosts,
     SearchQuery,
+    SlugAllocator,
+    SlugAlreadyTaken,
     Slug,
     SystemClock,
     Tag,
@@ -23,14 +31,22 @@ from cms_models import (
     Timestamp,
     Title,
 )
-from cms_store import ContentStore
+from cms_application import ContentStore, EditorialService
+from cms_repository import (
+    InMemoryPostRepository,
+    PostRepository,
+    SqlitePostRepository,
+)
 
 __all__ = [
-    "Body", "Categories", "Category", "ContentStore", "FixedClock",
-    "HtmlExportResult", "HtmlExporter", "JsonCodec", "Page", "PageRequest",
-    "Post", "PostCollection", "PostIdentifier", "PublicationStatus",
-    "PublishedPosts", "SearchQuery", "Slug", "SystemClock", "Tag", "Tags",
-    "Taxonomy", "Timestamp", "Title", "main",
+    "Body", "Categories", "Category", "ContentStore", "EditorialService",
+    "FixedClock", "HtmlExportResult", "HtmlExporter",
+    "InMemoryPostRepository", "JsonCodec", "Page", "PageRequest", "Post",
+    "PostCollection", "PostCreated", "PostIdentifier", "PostImported",
+    "PostNotFound", "PostPublished", "PostRepository", "PostSearch",
+    "PostUnpublished", "PublicationStatus", "PublishedPosts", "SearchQuery",
+    "Slug", "SlugAllocator", "SlugAlreadyTaken", "SqlitePostRepository",
+    "SystemClock", "Tag", "Tags", "Taxonomy", "Timestamp", "Title", "main",
 ]
 
 

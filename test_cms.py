@@ -11,11 +11,15 @@ from cms import (
     Body,
     Category,
     ContentStore,
+    EditorialService,
     FixedClock,
+    InMemoryPostRepository,
     PageRequest,
     PostIdentifier,
+    PostNotFound,
     PublicationStatus,
     Slug,
+    SlugAllocator,
     Tag,
     Tags,
     Timestamp,
@@ -414,6 +418,100 @@ class TestMigrationAndCli(unittest.TestCase):
             self.assertEqual(invalid.returncode, 2)
             no_command = self.run_cli()
             self.assertEqual(no_command.returncode, 2)
+
+
+class TestDomainDrivenDesign(unittest.TestCase):
+    def setUp(self):
+        self.clock = FixedClock.at_iso("2026-12-27T10:00:00+00:00")
+        self.repository = InMemoryPostRepository()
+        self.events = []
+        self.service = EditorialService(
+            self.repository, clock=self.clock,
+            event_handlers=[self.events.append])
+
+    def test_application_service_runs_on_in_memory_repository(self):
+        post = self.service.create(
+            Title("Serviço Digital"), Body("Atendimento"),
+            tags=["governo"], categories=["Notícias"])
+        self.service.publish(post)
+        self.assertEqual(slugs(self.service.search("servico")),
+                         ["servico-digital"])
+        self.assertEqual(slugs(self.service.posts_by_tag("governo")),
+                         ["servico-digital"])
+        page = self.service.published_posts(PageRequest(1, 10))
+        self.assertEqual(page.total_items(), 1)
+        data = self.service.export_data()
+        other = EditorialService(InMemoryPostRepository(), clock=self.clock)
+        self.assertEqual(len(other.import_data(data)), 1)
+        self.assertEqual(slugs(other.published_posts()), ["servico-digital"])
+
+    def test_domain_events_are_dispatched_once(self):
+        post = self.service.create(Title("News"), Body("one"))
+        published = self.service.publish(post)
+        self.service.publish(published)
+        draft = self.service.unpublish(published)
+        self.service.unpublish(draft)
+        names = [event.name() for event in self.events]
+        self.assertEqual(names, ["PostCreated", "PostPublished",
+                                 "PostUnpublished"])
+        self.assertEqual(str(self.events[0].slug()), "news")
+        imported = self.service.import_data(
+            {"version": 1, "posts": [{"title": "Old", "body": "x"}]})
+        self.assertEqual(len(imported), 1)
+        self.assertEqual(self.events[-1].name(), "PostImported")
+
+    def test_aggregate_protects_publication_invariants(self):
+        post = self.service.create(Title("News"), Body("one"))
+        self.clock.advance(days=1)
+        published = self.service.publish(post)
+        self.clock.advance(days=5)
+        republished = self.service.publish(published)
+        self.assertIn("published_at: 2026-12-28T10:00:00+00:00",
+                      str(republished))
+        draft = self.service.unpublish(republished)
+        still_draft = self.service.unpublish(draft)
+        self.assertIn("status: draft", str(still_draft))
+        moment = Timestamp.from_iso("2026-12-27T10:00:00+00:00")
+        aggregate = self.service.find_by_slug("news")
+        transitioned = aggregate.publish(moment)
+        self.assertEqual(
+            [event.name() for event in transitioned.pending_events()],
+            ["PostPublished"])
+        self.assertEqual(aggregate.pending_events(), [])
+
+    def test_invalid_editorial_state_cannot_be_constructed(self):
+        with self.assertRaises(ValueError):
+            self.service.import_data({"version": 1, "posts": [{
+                "title": "x", "body": "y",
+                "published_at": "2026-01-01T00:00:00+00:00"}]})
+        with self.assertRaises(ValueError):
+            self.service.import_data({"version": 1, "posts": [{
+                "title": "x", "body": "y", "status": "published",
+                "created_at": "2026-01-02T00:00:00+00:00",
+                "published_at": "2026-01-01T00:00:00+00:00"}]})
+
+    def test_slug_allocator_is_a_domain_service(self):
+        allocator = SlugAllocator()
+        taken = {Slug("news"), Slug("news-2")}
+        allocated = allocator.allocate(Slug("news"), taken.__contains__)
+        self.assertEqual(str(allocated), "news-3")
+        free = allocator.allocate(Slug("fresh"), taken.__contains__)
+        self.assertEqual(str(free), "fresh")
+
+    def test_in_memory_unit_of_work_rolls_back(self):
+        self.service.create(Title("Kept"), Body("one"))
+        with self.assertRaises(RuntimeError):
+            with self.repository.unit_of_work():
+                self.service.create(Title("Rolled back"), Body("two"))
+                raise RuntimeError("boom")
+        self.assertIsNone(self.service.find_by_slug("rolled-back"))
+        self.assertIsNotNone(self.service.find_by_slug("kept"))
+
+    def test_publishing_unknown_post_raises_post_not_found(self):
+        other = EditorialService(InMemoryPostRepository(), clock=self.clock)
+        post = self.service.create(Title("News"), Body("one"))
+        with self.assertRaises(PostNotFound):
+            other.publish(post)
 
 
 if __name__ == "__main__":

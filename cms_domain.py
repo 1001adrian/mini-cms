@@ -442,7 +442,7 @@ class AffectedRows:
 
     def ensure_any(self):
         if self._count == 0:
-            raise ValueError("post not found")
+            raise PostNotFound("post not found")
 
 
 class PostIdentity:
@@ -498,6 +498,9 @@ class PostContent:
 
 class PostDates:
     def __init__(self, created_at, published_at=None):
+        if created_at is not None and published_at is not None:
+            if published_at.is_before(created_at):
+                raise ValueError("published_at cannot be before created_at")
         self._created_at = created_at
         self._published_at = published_at
 
@@ -528,6 +531,9 @@ class PostDates:
 
 class EditorialState:
     def __init__(self, status, dates):
+        published_at = dates.published_at()
+        if published_at is not None and not status.is_published():
+            raise ValueError("draft posts cannot have published_at")
         self._status = status
         self._dates = dates
 
@@ -586,10 +592,49 @@ class PostDetails:
         taxonomy.describe_into(description)
 
 
+class DomainEvent:
+    def __init__(self, identifier, slug, occurred_at):
+        self._identifier = identifier
+        self._slug = slug
+        self._occurred_at = occurred_at
+
+    def name(self):
+        return type(self).__name__
+
+    def identifier(self):
+        return self._identifier
+
+    def slug(self):
+        return self._slug
+
+    def occurred_at(self):
+        return self._occurred_at
+
+    def __str__(self):
+        return f"{self.name()}({self._slug} at {self._occurred_at})"
+
+
+class PostCreated(DomainEvent):
+    pass
+
+
+class PostImported(DomainEvent):
+    pass
+
+
+class PostPublished(DomainEvent):
+    pass
+
+
+class PostUnpublished(DomainEvent):
+    pass
+
+
 class Post:
-    def __init__(self, identity, details):
+    def __init__(self, identity, details, events=()):
         self._identity = identity
         self._details = details
+        self._events = tuple(events)
 
     @classmethod
     def build(cls, identifier, slug, content, status, dates, taxonomy):
@@ -598,6 +643,35 @@ class Post:
         editorial = PostEditorial(content, state)
         details = PostDetails(editorial, taxonomy)
         return cls(identity, details)
+
+    def identifier(self):
+        identity = self._identity
+        return identity.identifier()
+
+    def pending_events(self):
+        return list(self._events)
+
+    def drained(self):
+        return Post(self._identity, self._details)
+
+    def record(self, event):
+        return Post(self._identity, self._details, self._events + (event,))
+
+    def publish(self, moment):
+        if self.is_published():
+            return self
+        dates = self.dates().with_published_at(moment)
+        published = self.with_state(PublicationStatus.published(), dates)
+        event = PostPublished(self.identifier(), self.slug(), moment)
+        return published.record(event)
+
+    def unpublish(self, moment):
+        if not self.is_published():
+            return self
+        dates = self.dates().without_published_at()
+        draft = self.with_state(PublicationStatus.draft(), dates)
+        event = PostUnpublished(self.identifier(), self.slug(), moment)
+        return draft.record(event)
 
     def identity(self):
         return self._identity
@@ -649,7 +723,7 @@ class Post:
         details = self._details
         editorial = details.editorial()
         updated = editorial.with_state(EditorialState(status, dates))
-        return Post(self._identity, details.with_editorial(updated))
+        return Post(self._identity, details.with_editorial(updated), self._events)
 
     def describe_into(self, description):
         identity = self._identity
@@ -785,3 +859,52 @@ class PostBlueprint:
 
     def slug(self):
         return self._slug
+
+    def base_slug(self):
+        if self._slug is not None:
+            return self._slug
+        title = self._content.title()
+        return title.slug()
+
+    def completed_dates(self, now):
+        created = self._dates.created_at()
+        if created is None:
+            created = now
+        published = self._dates.published_at()
+        if self._status.is_published() and published is None:
+            published = created
+        if not self._status.is_published():
+            published = None
+        return PostDates(created, published)
+
+
+class SlugAlreadyTaken(ValueError):
+    pass
+
+
+class PostNotFound(ValueError):
+    pass
+
+
+class SlugAllocator:
+    def allocate(self, base_slug, is_taken):
+        for attempt in range(100):
+            candidate = base_slug if attempt == 0 else base_slug.with_suffix(attempt + 1)
+            if not is_taken(candidate):
+                return candidate
+        raise ValueError("could not allocate a unique slug")
+
+
+class PostSearch:
+    def search(self, posts, query):
+        return PostCollection(post for post in posts if post.matches(query))
+
+    def by_tag(self, posts, tag):
+        return PostCollection(
+            post for post in posts if tag in list(post.taxonomy().tags()))
+
+    def by_category(self, posts, category):
+        return PostCollection(
+            post for post in posts
+            if category in list(post.taxonomy().categories()))
+

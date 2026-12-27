@@ -1,29 +1,63 @@
+from abc import ABC, abstractmethod
 from sqlite3 import IntegrityError, Row, connect
 
-from cms_export import HtmlExporter, JsonCodec
-from cms_models import (
+from cms_domain import (
     AffectedRows,
     Body,
     Categories,
-    Category,
     Page,
     Post,
-    PostBlueprint,
     PostCollection,
     PostContent,
     PostDates,
     PostIdentifier,
+    PostNotFound,
     PublicationStatus,
-    SearchQuery,
     Slug,
+    SlugAlreadyTaken,
     SqlParameters,
-    SystemClock,
-    Tag,
     Tags,
     Taxonomy,
     Timestamp,
     Title,
 )
+
+
+class PostRepository(ABC):
+    @abstractmethod
+    def add(self, blueprint, slug, dates):
+        raise NotImplementedError
+
+    @abstractmethod
+    def update_publication(self, post):
+        raise NotImplementedError
+
+    @abstractmethod
+    def find_by_id(self, identifier):
+        raise NotImplementedError
+
+    @abstractmethod
+    def find_by_slug(self, slug):
+        raise NotImplementedError
+
+    @abstractmethod
+    def find_all(self, status=None):
+        raise NotImplementedError
+
+    @abstractmethod
+    def find_published_page(self, request):
+        raise NotImplementedError
+
+    @abstractmethod
+    def slug_exists(self, slug):
+        raise NotImplementedError
+
+    @abstractmethod
+    def unit_of_work(self):
+        raise NotImplementedError
+
+    def close(self):
+        return None
 
 
 class DatabaseTransaction:
@@ -316,175 +350,133 @@ class PostWriter:
         affected.ensure_any()
 
 
-class ContentStore:
-    def __init__(self, database_path="cms.db", clock=None):
+class SqlitePostRepository(PostRepository):
+    def __init__(self, database_path="cms.db"):
         database = Database(database_path)
         self._database = database
         self._reader = PostReader(database)
         self._writer = PostWriter(database)
-        self._clock = clock if clock is not None else SystemClock()
 
-    def create(self, title, body, tags=(), categories=(), category=None):
-        all_categories = list(categories)
-        if category is not None:
-            all_categories.append(category)
-        taxonomy = Taxonomy(Tags(tags), Categories(all_categories))
-        content = PostContent(title, body)
-        dates = PostDates(self._clock.now(), None)
-        blueprint = PostBlueprint(
-            content, taxonomy, PublicationStatus.draft(), dates)
-        return self.insert_blueprint(blueprint)
-
-    def insert_blueprint(self, blueprint):
-        dates = self.completed_dates(blueprint)
-        base_slug = self.base_slug(blueprint)
+    def add(self, blueprint, slug, dates):
         writer = self._writer
-        for attempt in range(100):
-            slug = self.candidate_slug(base_slug, attempt)
-            if self.slug_taken(slug):
-                continue
-            try:
-                with writer.transaction():
-                    identifier = writer.insert(blueprint, slug, dates)
-            except IntegrityError:
-                continue
-            return Post.build(
-                identifier, slug, blueprint.content(), blueprint.status(),
-                dates, blueprint.taxonomy())
-        raise ValueError("could not allocate a unique slug")
+        try:
+            with writer.transaction():
+                identifier = writer.insert(blueprint, slug, dates)
+        except IntegrityError:
+            raise SlugAlreadyTaken(f"slug already taken: {slug}") from None
+        return Post.build(
+            identifier, slug, blueprint.content(), blueprint.status(),
+            dates, blueprint.taxonomy())
 
-    def completed_dates(self, blueprint):
-        dates = blueprint.dates()
-        created = dates.created_at()
-        if created is None:
-            created = self._clock.now()
-        published = dates.published_at()
-        status = blueprint.status()
-        if status.is_published() and published is None:
-            published = created
-        if not status.is_published():
-            published = None
-        return PostDates(created, published)
+    def update_publication(self, post):
+        writer = self._writer
+        dates = post.dates()
+        with writer.transaction():
+            writer.update_status(
+                post.identity(), post.status(), dates.published_at())
 
-    def base_slug(self, blueprint):
-        slug = blueprint.slug()
-        if slug is not None:
-            return slug
-        content = blueprint.content()
-        title = content.title()
-        return title.slug()
-
-    def candidate_slug(self, base_slug, attempt):
-        if attempt == 0:
-            return base_slug
-        return base_slug.with_suffix(attempt + 1)
-
-    def slug_taken(self, slug):
-        reader = self._reader
-        return reader.slug_exists(slug)
-
-    def find(self, identifier):
+    def find_by_id(self, identifier):
         reader = self._reader
         return reader.find(identifier)
 
     def find_by_slug(self, slug):
         reader = self._reader
-        candidate = slug if isinstance(slug, Slug) else Slug(slug)
-        return reader.find_by_slug(candidate)
+        return reader.find_by_slug(slug)
 
-    def publish(self, post):
-        status = PublicationStatus.published()
-        published_at = self._clock.now()
-        dates = post.dates().with_published_at(published_at)
-        return self.change_status(post, status, dates)
+    def find_all(self, status=None):
+        reader = self._reader
+        return reader.posts(status)
 
-    def unpublish(self, post):
-        status = PublicationStatus.draft()
-        dates = post.dates().without_published_at()
-        return self.change_status(post, status, dates)
+    def find_published_page(self, request):
+        reader = self._reader
+        return reader.published_page(request)
 
-    def change_status(self, post, status, dates):
+    def slug_exists(self, slug):
+        reader = self._reader
+        return reader.slug_exists(slug)
+
+    def unit_of_work(self):
         writer = self._writer
-        with writer.transaction():
-            writer.update_status(post.identity(), status, dates.published_at())
-        return post.with_state(status, dates)
-
-    def published_posts(self, page_request=None):
-        reader = self._reader
-        if page_request is not None:
-            return reader.published_page(page_request)
-        return reader.posts(PublicationStatus.published())
-
-    def list_posts(self, status=None, page_request=None):
-        reader = self._reader
-        candidate = status
-        if isinstance(status, str):
-            candidate = None if status == "all" else PublicationStatus(status)
-        posts = reader.posts(candidate)
-        return self.paginate(posts, page_request)
-
-    def search(self, query, include_drafts=False, page_request=None):
-        search_query = query if isinstance(query, SearchQuery) else SearchQuery(query)
-        reader = self._reader
-        status = None if include_drafts else PublicationStatus.published()
-        candidates = reader.posts(status)
-        matched = PostCollection(
-            post for post in candidates if post.matches(search_query))
-        return self.paginate(matched, page_request)
-
-    def posts_by_tag(self, tag, include_drafts=False):
-        wanted = tag if isinstance(tag, Tag) else Tag(tag)
-        return self.filter_taxonomy(
-            include_drafts,
-            lambda post: wanted in list(post.taxonomy().tags()))
-
-    def posts_by_category(self, category, include_drafts=False):
-        wanted = category if isinstance(category, Category) else Category(category)
-        return self.filter_taxonomy(
-            include_drafts,
-            lambda post: wanted in list(post.taxonomy().categories()))
-
-    def filter_taxonomy(self, include_drafts, predicate):
-        reader = self._reader
-        status = None if include_drafts else PublicationStatus.published()
-        candidates = reader.posts(status)
-        return PostCollection(post for post in candidates if predicate(post))
-
-    def paginate(self, posts, page_request):
-        if page_request is None:
-            return posts
-        items = PostCollection(page_request.slice_of(posts.as_list()))
-        return Page(items, page_request, len(posts))
-
-    def export_data(self, include_drafts=True):
-        reader = self._reader
-        status = None if include_drafts else PublicationStatus.published()
-        posts = reader.posts(status)
-        codec = JsonCodec()
-        return codec.encode(posts, self._clock.now())
-
-    def export_json(self, path, include_drafts=True):
-        codec = JsonCodec()
-        return codec.write(path, self.export_data(include_drafts))
-
-    def import_data(self, data):
-        codec = JsonCodec()
-        blueprints = codec.decode(data)
-        created = PostCollection()
-        writer = self._writer
-        with writer.transaction():
-            for blueprint in blueprints:
-                created.add(self.insert_blueprint(blueprint))
-        return created
-
-    def import_json(self, path):
-        codec = JsonCodec()
-        return self.import_data(codec.read(path))
-
-    def export_html(self, directory):
-        exporter = HtmlExporter(directory)
-        return exporter.export(self.published_posts())
+        return writer.transaction()
 
     def close(self):
         database = self._database
         database.close()
+
+
+class InMemoryUnitOfWork:
+    def __init__(self, repository):
+        self._repository = repository
+        self._snapshot = None
+
+    def __enter__(self):
+        repository = self._repository
+        self._snapshot = repository.snapshot()
+        return repository
+
+    def __exit__(self, error_type, error, traceback):
+        if error_type is not None:
+            repository = self._repository
+            repository.restore(self._snapshot)
+        return False
+
+
+class InMemoryPostRepository(PostRepository):
+    def __init__(self):
+        self._posts = {}
+        self._next_identifier = 1
+
+    def snapshot(self):
+        return (dict(self._posts), self._next_identifier)
+
+    def restore(self, snapshot):
+        self._posts, self._next_identifier = snapshot
+
+    def add(self, blueprint, slug, dates):
+        if self.slug_exists(slug):
+            raise SlugAlreadyTaken(f"slug already taken: {slug}")
+        identifier = PostIdentifier(self._next_identifier)
+        self._next_identifier += 1
+        post = Post.build(
+            identifier, slug, blueprint.content(), blueprint.status(),
+            dates, blueprint.taxonomy())
+        self._posts[identifier.as_int()] = post
+        return post
+
+    def update_publication(self, post):
+        identifier = post.identifier()
+        if identifier.as_int() not in self._posts:
+            raise PostNotFound("post not found")
+        self._posts[identifier.as_int()] = post.drained()
+
+    def find_by_id(self, identifier):
+        return self._posts.get(identifier.as_int())
+
+    def find_by_slug(self, slug):
+        for post in self._posts.values():
+            if post.slug() == slug:
+                return post
+        return None
+
+    def find_all(self, status=None):
+        posts = [post for post in self._posts.values()
+                 if status is None or post.status() == status]
+        posts.sort(key=self.ordering_key, reverse=True)
+        return PostCollection(posts)
+
+    def ordering_key(self, post):
+        dates = post.dates()
+        moment = dates.published_at() or dates.created_at()
+        stamp = moment.iso() if moment is not None else ""
+        return (stamp, post.identifier().as_int())
+
+    def find_published_page(self, request):
+        published = self.find_all(PublicationStatus.published())
+        items = PostCollection(request.slice_of(published.as_list()))
+        return Page(items, request, len(published))
+
+    def slug_exists(self, slug):
+        return self.find_by_slug(slug) is not None
+
+    def unit_of_work(self):
+        return InMemoryUnitOfWork(self)

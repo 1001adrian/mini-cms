@@ -2,7 +2,7 @@ from html import escape
 from json import dump, load
 from pathlib import Path
 
-from cms_models import (
+from cms_domain import (
     Body,
     Categories,
     PostBlueprint,

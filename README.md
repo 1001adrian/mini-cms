@@ -134,17 +134,117 @@ resolved with suffixes instead of failing.
 
 | File | Responsibility |
 | --- | --- |
-| `cms.py` | Public API re-exports and the `argparse` CLI |
-| `cms_models.py` | Value objects (`Title`, `Slug`, `Tag`, `Category`, `Timestamp`, `PageRequest`, …), clocks, `Post` and first-class collections |
-| `cms_store.py` | SQLite schema/migration, reader/writer, `ContentStore` facade (CRUD, search, pagination, import/export) |
-| `cms_export.py` | JSON codec with validation, static HTML exporter |
+| `cms.py` | Interface layer: public API re-exports and the `argparse` CLI |
+| `cms_domain.py` | Domain layer: aggregate, entities, value objects, domain services and events. No I/O |
+| `cms_application.py` | Application service (`EditorialService`, aliased as `ContentStore`): use cases, clock, event dispatch |
+| `cms_repository.py` | Infrastructure: `PostRepository` interface, SQLite and in-memory implementations, schema/migration |
+| `cms_export.py` | Infrastructure: JSON codec with validation (anti-corruption layer), static HTML exporter |
 | `test_cms.py` | Unit and integration tests (including CLI end-to-end) |
 
 Data model: `posts` (title, unique slug, body, status, `created_at`,
 `published_at`) plus `tags`/`post_tags` and `categories`/`post_categories`
 join tables with foreign keys. Multi-step writes (post + taxonomy, whole
 JSON imports) run in a transaction, so a failure leaves no partial data.
-A web layer would sit on top of `ContentStore`; there is none here.
+A web layer would sit on top of `EditorialService`; there is none here.
+
+## Domain-Driven Design
+
+The December 2026 evolution also applies Domain-Driven Design, merged with
+the Object Calisthenics exercise below. At this scale DDD is a study of
+where boundaries go, not a claim that a project this size needs them.
+
+### Bounded context
+
+There is exactly one bounded context, **Editorial Publishing**: writing,
+classifying, publishing and exporting posts. Users, comments, media,
+scheduling and permissions are outside it and do not exist in the code.
+The CLI and the JSON format are other contexts' views of the model; the
+JSON codec acts as an anti-corruption layer, translating external data
+into domain objects (`PostBlueprint`) and rejecting anything the domain
+would not accept, before any of it reaches a repository.
+
+### Ubiquitous language
+
+| Term | Meaning in this context |
+| --- | --- |
+| Post | A piece of editorial content; the aggregate root |
+| Draft | A post not yet visible to readers; never carries `published_at` |
+| Published | A post visible to readers, stamped with `published_at` |
+| Publish / Unpublish | The only state transitions; publishing an already published post is a no-op that keeps the original date |
+| Slug | The post's stable, unique, URL-safe name, fixed at creation |
+| Tag | A free-form label, normalized to slug form |
+| Category | A named grouping that keeps its display name |
+| Taxonomy | The tags and categories classifying a post |
+| Blueprint | A validated description of a post to be created or imported |
+| Domain event | A fact that happened: `PostCreated`, `PostImported`, `PostPublished`, `PostUnpublished` |
+
+### Aggregate, entities and value objects
+
+`Post` is the aggregate root and the only entity: it has identity
+(`PostIdentifier`) and a lifecycle. Everything inside the aggregate —
+`PostContent`, `EditorialState`, `PostDates`, `Taxonomy` — is reached
+through the root, and state changes are told to the root
+(`post.publish(moment)`, `post.unpublish(moment)`) rather than assembled
+from outside. Transitions return a new aggregate carrying its domain
+events; the application service persists it and dispatches the events to
+registered handlers (`service.on_event(handler)`).
+
+Invariants the aggregate and its value objects protect:
+
+- Title and body are never empty; a slug always matches
+  `[a-z0-9]+(-[a-z0-9]+)*` and never changes after creation.
+- A draft never carries `published_at`; `published_at` is never before
+  `created_at`; publishing stamps the date, unpublishing clears it.
+- Tags and categories are deduplicated; two posts never share a slug
+  (allocated by the `SlugAllocator` domain service, backstopped by the
+  database unique constraint).
+- One documented exception: posts published by the first version of this
+  project, before date columns existed, are reconstituted with an unknown
+  `published_at` instead of inventing a date for them.
+
+`Title`, `Body`, `Slug`, `Tag`, `Category`, `PublicationStatus`,
+`Timestamp`, `PageRequest` and `SearchQuery` are value objects: equal by
+value, validated at construction, no identity of their own. Tags and
+categories have rows in SQLite, but in the domain they are values, not
+entities — renaming one is not a modeled operation.
+
+### Repositories and services
+
+- `PostRepository` is the domain-facing interface (`add`,
+  `update_publication`, `find_by_id`, `find_by_slug`, `find_all`,
+  `find_published_page`, `slug_exists`, `unit_of_work`). The domain never
+  sees SQL. `SqlitePostRepository` is the production-shaped
+  implementation; `InMemoryPostRepository` implements the same contract
+  (including unit-of-work rollback) and lets the whole application
+  service run in tests without a database:
+
+  ```python
+  from cms import EditorialService, InMemoryPostRepository
+
+  service = EditorialService(InMemoryPostRepository())
+  ```
+
+- Domain services hold rules that belong to no single aggregate:
+  `SlugAllocator` (unique slug allocation against a taken-check) and
+  `PostSearch` (matching posts by query, tag or category).
+- `EditorialService` is the application service: it coordinates use cases
+  (create, publish, search, import, export), owns the injectable clock,
+  wraps imports in the repository's unit of work, and dispatches domain
+  events. `ContentStore` remains as a compatibility alias; passing a path
+  builds a SQLite repository, passing a repository uses it as-is.
+
+### Where DDD relaxes Object Calisthenics
+
+- The aggregate root holds three instance variables (identity, details,
+  pending events) and the application service and SQLite repository hold
+  their collaborators; the two-variable rule yields to aggregate and
+  layering needs.
+- Repositories and exporters legitimately ask objects for plain values
+  (`to_dict()`, `as_text()`, `pending_events()`); tell-don't-ask governs
+  state changes, not boundary translation.
+- The remaining rules (wrapped primitives, first-class collections, small
+  classes, guard clauses, no abbreviations, no comments) are kept, with
+  the boundary exceptions listed below.
 
 ### Object Calisthenics, kept as a guide
 
@@ -159,8 +259,9 @@ sense rather than purism:
 - Conditional expressions (`a if condition else b`) for small value choices.
 - Plain-value accessors (`as_text()`, `to_dict()`, `Page.total_items()`, …)
   where JSON, HTML, the CLI and tests genuinely need data out of an object.
-- A few boundary objects (`Page`, `PostBlueprint`, `ContentStore`) hold more
-  than two instance variables.
+- A few boundary objects (`Page`, `PostBlueprint`, the aggregate root, the
+  application service) hold more than two instance variables, as detailed
+  in the DDD section above.
 - Raw strings/integers appear where they enter the system (constructors,
   SQLite rows, CLI arguments) and in SQL text.
 
@@ -171,9 +272,15 @@ sense rather than purism:
 3. This evolution, still in December 2026: tags and categories, search,
    creation/publication dates with an injectable clock, hardened unique
    slugs, static HTML export, validated JSON import/export, pagination, a
-   real CLI, legacy-schema migration, and a test suite grown from 5 to 27
-   tests. All of it is study/portfolio work done in days, not a product
-   with users.
+   real CLI and legacy-schema migration.
+4. Domain-Driven Design applied on top, in the same December 2026 study
+   period: one bounded context with a documented ubiquitous language, the
+   `Post` aggregate protecting its invariants and emitting domain events,
+   repositories separating domain from persistence (SQLite and in-memory),
+   domain services for slug allocation and search, and an application
+   service coordinating use cases. The test suite grew from 5 to 34 tests
+   across these steps. All of it is study/portfolio work done in days,
+   not a product with users.
 
 ## Limitations
 
