@@ -60,7 +60,7 @@ class EditorialService:
         base_slug = blueprint.base_slug()
         repository = self._repository
         allocator = self._slug_allocator
-        for attempt in range(100):
+        for _attempt in range(100):
             slug = allocator.allocate(base_slug, repository.slug_exists)
             try:
                 post = repository.add(blueprint, slug, dates)

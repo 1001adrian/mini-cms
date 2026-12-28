@@ -119,9 +119,8 @@ class JsonCodec:
     def check_dates(self, status, created, published):
         if published is not None and not status.is_published():
             raise ValueError("draft posts cannot have published_at")
-        if created is not None and published is not None:
-            if published.is_before(created):
-                raise ValueError("published_at cannot be before created_at")
+        if created is not None and published is not None and published.is_before(created):
+            raise ValueError("published_at cannot be before created_at")
 
 
 class HtmlExportResult:

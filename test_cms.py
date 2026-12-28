@@ -4,7 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from cms import (
@@ -500,10 +500,9 @@ class TestDomainDrivenDesign(unittest.TestCase):
 
     def test_in_memory_unit_of_work_rolls_back(self):
         self.service.create(Title("Kept"), Body("one"))
-        with self.assertRaises(RuntimeError):
-            with self.repository.unit_of_work():
-                self.service.create(Title("Rolled back"), Body("two"))
-                raise RuntimeError("boom")
+        with self.assertRaises(RuntimeError), self.repository.unit_of_work():
+            self.service.create(Title("Rolled back"), Body("two"))
+            raise RuntimeError("boom")
         self.assertIsNone(self.service.find_by_slug("rolled-back"))
         self.assertIsNotNone(self.service.find_by_slug("kept"))
 

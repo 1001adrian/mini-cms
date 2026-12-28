@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from re import fullmatch, sub
 from unicodedata import normalize
 
@@ -306,7 +306,7 @@ class Timestamp:
             raise ValueError("timestamp must be a datetime")
         if moment.tzinfo is None:
             raise ValueError("timestamp must be timezone-aware")
-        self._moment = moment.astimezone(timezone.utc)
+        self._moment = moment.astimezone(UTC)
 
     @classmethod
     def from_iso(cls, text):
@@ -350,7 +350,7 @@ class Timestamp:
 
 class SystemClock:
     def now(self):
-        return Timestamp(datetime.now(timezone.utc))
+        return Timestamp(datetime.now(UTC))
 
 
 class FixedClock:
@@ -498,9 +498,9 @@ class PostContent:
 
 class PostDates:
     def __init__(self, created_at, published_at=None):
-        if created_at is not None and published_at is not None:
-            if published_at.is_before(created_at):
-                raise ValueError("published_at cannot be before created_at")
+        both_present = created_at is not None and published_at is not None
+        if both_present and published_at.is_before(created_at):
+            raise ValueError("published_at cannot be before created_at")
         self._created_at = created_at
         self._published_at = published_at
 
