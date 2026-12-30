@@ -1,6 +1,12 @@
 from datetime import UTC, datetime, timedelta
 from re import fullmatch, sub
+from unicodedata import category as unicode_category
 from unicodedata import normalize
+
+SQLITE_MAX_INTEGER = 9223372036854775807
+RESERVED_SLUGS = ("index",)
+UNSAFE_CHARACTER_CATEGORIES = ("Cc", "Zl", "Zp")
+BIDI_CONTROL_CHARACTERS = "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
 
 
 def normalized_text(text):
@@ -16,6 +22,30 @@ def slug_text(text):
     return hyphenated.strip("-")
 
 
+def is_terminal_control(character, allowed_characters=""):
+    if character in allowed_characters:
+        return False
+    if character in BIDI_CONTROL_CHARACTERS:
+        return True
+    return unicode_category(character) in UNSAFE_CHARACTER_CATEGORIES
+
+
+def contains_terminal_controls(text, allowed_characters=""):
+    return any(
+        is_terminal_control(character, allowed_characters)
+        for character in text)
+
+
+def safe_for_terminal(text, allowed_characters="\n\t"):
+    characters = []
+    for character in text:
+        if is_terminal_control(character, allowed_characters):
+            characters.append("\ufffd")
+        else:
+            characters.append(character)
+    return "".join(characters)
+
+
 class Title:
     def __init__(self, text):
         if not isinstance(text, str):
@@ -23,6 +53,8 @@ class Title:
         stripped = text.strip()
         if not stripped:
             raise ValueError("title is required")
+        if contains_terminal_controls(stripped):
+            raise ValueError("title must not contain control characters")
         self._text = stripped
 
     def slug(self):
@@ -48,6 +80,8 @@ class Body:
         stripped = text.strip()
         if not stripped:
             raise ValueError("body is required")
+        if contains_terminal_controls(stripped, "\n\t"):
+            raise ValueError("body must not contain control characters")
         self._text = stripped
 
     def matches(self, query):
@@ -132,10 +166,12 @@ class Category:
         stripped = name.strip()
         if not stripped:
             raise ValueError("category is required")
+        if contains_terminal_controls(stripped):
+            raise ValueError("category must not contain control characters")
         self._name = stripped
 
     def key(self):
-        return slug_text(self._name)
+        return slug_text(self._name) or self._name.casefold()
 
     def matches(self, query):
         return query.matches_text(self._name)
@@ -280,6 +316,8 @@ class PostIdentifier:
             raise ValueError("post id must be an integer")
         if value <= 0:
             raise ValueError("post id must be positive")
+        if value > SQLITE_MAX_INTEGER:
+            raise ValueError("post id is too large")
         self._value = value
 
     def add_to(self, parameters):
@@ -306,7 +344,10 @@ class Timestamp:
             raise ValueError("timestamp must be a datetime")
         if moment.tzinfo is None:
             raise ValueError("timestamp must be timezone-aware")
-        self._moment = moment.astimezone(UTC)
+        try:
+            self._moment = moment.astimezone(UTC)
+        except OverflowError:
+            raise ValueError("timestamp is out of range") from None
 
     @classmethod
     def from_iso(cls, text):
@@ -334,7 +375,11 @@ class Timestamp:
         return self._moment < other._moment
 
     def shifted(self, delta):
-        return Timestamp(self._moment + delta)
+        try:
+            shifted = self._moment + delta
+        except OverflowError:
+            raise ValueError("timestamp is out of range") from None
+        return Timestamp(shifted)
 
     def __str__(self):
         return self.iso()
@@ -393,6 +438,8 @@ class PageRequest:
                 raise ValueError(f"{label} must be positive")
         if per_page > 100:
             raise ValueError("per_page must be at most 100")
+        if (page - 1) * per_page > SQLITE_MAX_INTEGER:
+            raise ValueError("page is too large")
         self._page = page
         self._per_page = per_page
 
@@ -890,6 +937,8 @@ class SlugAllocator:
     def allocate(self, base_slug, is_taken):
         for attempt in range(100):
             candidate = base_slug if attempt == 0 else base_slug.with_suffix(attempt + 1)
+            if str(candidate) in RESERVED_SLUGS:
+                continue
             if not is_taken(candidate):
                 return candidate
         raise ValueError("could not allocate a unique slug")

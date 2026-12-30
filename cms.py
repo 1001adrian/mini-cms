@@ -1,4 +1,5 @@
 from argparse import ArgumentParser
+from sqlite3 import Error as DatabaseError
 from sys import argv, stderr
 
 from cms_export import HtmlExportResult, HtmlExporter, JsonCodec
@@ -30,6 +31,7 @@ from cms_domain import (
     Taxonomy,
     Timestamp,
     Title,
+    safe_for_terminal,
 )
 from cms_application import ContentStore, EditorialService
 from cms_repository import (
@@ -47,11 +49,18 @@ __all__ = [
     "PostUnpublished", "PublicationStatus", "PublishedPosts", "SearchQuery",
     "Slug", "SlugAllocator", "SlugAlreadyTaken", "SqlitePostRepository",
     "SystemClock", "Tag", "Tags", "Taxonomy", "Timestamp", "Title", "main",
+    "safe_for_terminal",
 ]
 
 
+class SafeArgumentParser(ArgumentParser):
+    def error(self, message):
+        super().error(safe_for_terminal(message, ""))
+
+
 def build_parser():
-    parser = ArgumentParser(prog="cms.py", description="Mini CMS study project")
+    parser = SafeArgumentParser(
+        prog="cms.py", description="Mini CMS study project")
     subparsers = parser.add_subparsers(dest="command")
 
     subparsers.add_parser("demo", help="run an in-memory demonstration")
@@ -118,9 +127,9 @@ def run_demo():
         Title("Welcome to our service"), Body("Hello, citizens!"),
         tags=["announcement"], categories=["News"])
     published = store.publish(post)
-    print(published)
+    print(safe_for_terminal(str(published)))
     print()
-    print(store.published_posts())
+    print(safe_for_terminal(str(store.published_posts())))
     store.close()
     return 0
 
@@ -132,7 +141,7 @@ def run_create(arguments):
         tags=arguments.tag, categories=arguments.category)
     if arguments.publish:
         post = store.publish(post)
-    print(post)
+    print(safe_for_terminal(str(post)))
     store.close()
     return 0
 
@@ -141,7 +150,7 @@ def run_list(arguments):
     store = ContentStore(arguments.db)
     request = PageRequest(arguments.page, arguments.per_page)
     page = store.list_posts(arguments.status, request)
-    print(page)
+    print(safe_for_terminal(str(page)))
     store.close()
     return 0
 
@@ -158,7 +167,7 @@ def run_show(arguments):
     store.close()
     if post is None:
         raise ValueError("post not found")
-    print(post)
+    print(safe_for_terminal(str(post)))
     return 0
 
 
@@ -169,7 +178,7 @@ def run_status_change(arguments, publish):
         store.close()
         raise ValueError("post not found")
     updated = store.publish(post) if publish else store.unpublish(post)
-    print(updated)
+    print(safe_for_terminal(str(updated)))
     store.close()
     return 0
 
@@ -180,7 +189,7 @@ def run_search(arguments):
     page = store.search(
         arguments.query, include_drafts=arguments.include_drafts,
         page_request=request)
-    print(page)
+    print(safe_for_terminal(str(page)))
     store.close()
     return 0
 
@@ -188,7 +197,7 @@ def run_search(arguments):
 def run_export_html(arguments):
     store = ContentStore(arguments.db)
     result = store.export_html(arguments.directory)
-    print(result)
+    print(safe_for_terminal(str(result), ""))
     store.close()
     return 0
 
@@ -197,7 +206,7 @@ def run_export_json(arguments):
     store = ContentStore(arguments.db)
     path = store.export_json(
         arguments.file, include_drafts=not arguments.published_only)
-    print(f"exported JSON to {path}")
+    print(safe_for_terminal(f"exported JSON to {path}", ""))
     store.close()
     return 0
 
@@ -205,7 +214,7 @@ def run_export_json(arguments):
 def run_import_json(arguments):
     store = ContentStore(arguments.db)
     created = store.import_json(arguments.file)
-    print(f"imported {len(created)} posts")
+    print(safe_for_terminal(f"imported {len(created)} posts", ""))
     store.close()
     return 0
 
@@ -238,7 +247,11 @@ def main(arguments=None):
     try:
         return dispatch(parsed)
     except (ValueError, OSError) as error:
-        print(f"error: {error}", file=stderr)
+        print(safe_for_terminal(f"error: {error}", ""), file=stderr)
+        return 2
+    except DatabaseError as error:
+        message = safe_for_terminal(f"error: database error: {error}", "")
+        print(message, file=stderr)
         return 2
 
 

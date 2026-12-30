@@ -81,6 +81,48 @@ class TestValueObjects(unittest.TestCase):
         clock.advance(hours=2, minutes=30)
         self.assertEqual(clock.now().iso(), "2026-12-27T12:30:00+00:00")
 
+    def test_control_characters_are_rejected(self):
+        poisoned = (
+            "Evil\x1b[2JTitle",
+            "First line\nFAKE LINE",
+            "Tabbed\tTitle",
+            "Reversed\u202eTitle",
+        )
+        for value_object in (Title, Category):
+            for value in poisoned:
+                with self.assertRaises(ValueError):
+                    value_object(value)
+        for value in ("body\x1b[31mRED", "body\u202eRED"):
+            with self.assertRaises(ValueError):
+                Body(value)
+        title = Title("Memórias Póstumas — edição d'autor")
+        self.assertEqual(title.as_text(), "Memórias Póstumas — edição d'autor")
+        body = Body("Para um.\n\nPara dois\tcom tab.")
+        self.assertIn("\n\n", body.as_text())
+
+    def test_oversized_identifier_and_page_are_rejected(self):
+        largest = PostIdentifier(9223372036854775807)
+        self.assertEqual(largest.as_int(), 9223372036854775807)
+        with self.assertRaises(ValueError):
+            PostIdentifier(9223372036854775808)
+        with self.assertRaises(ValueError):
+            PageRequest(99999999999999999999999, 10)
+        self.assertEqual(PageRequest(1000000, 100).offset(), 99999900)
+
+    def test_timestamp_out_of_range_is_rejected(self):
+        for value in ("9999-12-31T23:59:59-23:59",
+                      "0001-01-01T00:00:00+23:59"):
+            with self.assertRaises(ValueError):
+                Timestamp.from_iso(value)
+        clock = FixedClock.at_iso("9999-12-31T00:00:00+00:00")
+        with self.assertRaises(ValueError):
+            clock.advance(days=1)
+
+    def test_categories_without_slug_key_do_not_collide(self):
+        self.assertNotEqual(Category("!!!"), Category("???"))
+        self.assertNotEqual(Category("日本"), Category("中文"))
+        self.assertEqual(Category("日本"), Category("日本"))
+
     def test_validation(self):
         store = ContentStore(":memory:")
         with self.assertRaises(ValueError):
@@ -112,6 +154,14 @@ class TestPosts(unittest.TestCase):
                          ["news", "news-2", "news-3"])
         self.assertIn("created_at: 2026-12-27T10:00:00+00:00", str(first))
         self.assertIn("published_at: \n", str(first) + "\n")
+
+    def test_reserved_index_slug_gets_suffix(self):
+        post = self.create_published("Index", "post body here")
+        self.assertEqual(str(post.slug()), "index-2")
+        imported = self.store.import_data({"version": 1, "posts": [
+            {"slug": "index", "title": "Other", "body": "x",
+             "status": "published"}]})
+        self.assertEqual(slugs(imported), ["index-3"])
 
     def test_only_published_are_listed(self):
         post = self.store.create(Title("Draft post"), Body("body"))
@@ -418,6 +468,84 @@ class TestMigrationAndCli(unittest.TestCase):
             self.assertEqual(invalid.returncode, 2)
             no_command = self.run_cli()
             self.assertEqual(no_command.returncode, 2)
+
+
+    def test_poisoned_input_and_bad_database_never_traceback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = str(root / "cms.db")
+            poisoned = self.run_cli(
+                "create", "--db", database,
+                "--title", "Evil\x1b[2JTitle\nFAKE LINE", "--body", "x")
+            self.assertEqual(poisoned.returncode, 2)
+            self.assertNotIn("\x1b", poisoned.stderr)
+            self.assertNotIn("Traceback", poisoned.stderr)
+            unknown = self.run_cli("evil\x1b[2Jcommand")
+            self.assertEqual(unknown.returncode, 2)
+            self.assertNotIn("\x1b", unknown.stderr)
+            oversized = self.run_cli(
+                "show", "--db", database, "--id", "99999999999999999999999")
+            self.assertEqual(oversized.returncode, 2)
+            self.assertNotIn("Traceback", oversized.stderr)
+            largest = self.run_cli(
+                "show", "--db", database, "--id", "9223372036854775807")
+            self.assertEqual(largest.returncode, 2)
+            self.assertIn("post not found", largest.stderr)
+            for bad_database in (directory, str(root / "missing" / "x.db")):
+                result = self.run_cli("list", "--db", bad_database)
+                self.assertEqual(result.returncode, 2, bad_database)
+                self.assertIn("database error", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+            corrupt = root / "corrupt.db"
+            corrupt.write_bytes(b"not a database at all" * 10)
+            result = self.run_cli("list", "--db", str(corrupt))
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn("Traceback", result.stderr)
+            payload = root / "import.json"
+            payload.write_text(json.dumps(
+                {"version": 1, "posts": [], "evil\x1b[2J\nFAKE": 1}))
+            result = self.run_cli("import-json", "--db", database, str(payload))
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn("\x1b", result.stderr)
+            self.assertNotIn("FAKE\nerror", result.stderr)
+            payload.write_text(json.dumps({"version": 1, "posts": [{
+                "title": "T", "body": "B", "status": "published",
+                "created_at": "9999-12-31T23:59:59-23:59",
+                "published_at": "9999-12-31T23:59:59-23:59"}]}))
+            result = self.run_cli("import-json", "--db", database, str(payload))
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn("Traceback", result.stderr)
+            payload.write_text(
+                '{"version":1,"posts":' + "[" * 10000 + "]" * 10000 + "}")
+            result = self.run_cli("import-json", "--db", database, str(payload))
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn("Traceback", result.stderr)
+            created = self.run_cli(
+                "create", "--db", database, "--title", "Memórias",
+                "--body", "Para um.\n\nPara dois.", "--publish")
+            self.assertEqual(created.returncode, 0, created.stderr)
+            listing = self.run_cli("list", "--db", database)
+            self.assertIn("Para dois.", listing.stdout)
+
+    def test_export_refuses_legacy_reserved_slug(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = str(root / "cms.db")
+            store = ContentStore(database)
+            store.close()
+            connection = sqlite3.connect(database)
+            connection.execute(
+                "INSERT INTO posts(title, slug, body, status, created_at, "
+                "published_at) VALUES ('Index', 'index', 'body', "
+                "'published', '2026-12-27T10:00:00+00:00', "
+                "'2026-12-27T10:00:00+00:00')")
+            connection.commit()
+            connection.close()
+            site = root / "site"
+            result = self.run_cli("export-html", "--db", database, str(site))
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("reserved slug", result.stderr)
+            self.assertFalse(site.exists())
 
 
 class TestDomainDrivenDesign(unittest.TestCase):

@@ -41,6 +41,9 @@ class JsonCodec:
                 return load(stream)
         except FileNotFoundError:
             raise ValueError(f"file not found: {path}") from None
+        except RecursionError:
+            raise ValueError(
+                f"invalid JSON in {path}: nesting too deep") from None
         except ValueError as error:
             raise ValueError(f"invalid JSON in {path}: {error}") from None
 
@@ -150,9 +153,13 @@ class HtmlExporter:
         self._directory = Path(directory)
 
     def export(self, posts):
+        published = [post for post in posts if post.is_published()]
+        if any(str(post.slug()) == "index" for post in published):
+            raise ValueError(
+                "a published post uses the reserved slug 'index'; "
+                "unpublish it before exporting")
         directory = self._directory
         directory.mkdir(parents=True, exist_ok=True)
-        published = [post for post in posts if post.is_published()]
         filenames = []
         for post in published:
             filename = f"{post.slug()}.html"

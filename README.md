@@ -4,7 +4,7 @@
 
 ### Editorial publishing — drafts, slugs, taxonomy, search and static export.
 
-[![CI](https://github.com/1001adrian/mini-cms/actions/workflows/ci.yml/badge.svg)](https://github.com/1001adrian/mini-cms/actions/workflows/ci.yml) ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white) ![34 tests](https://img.shields.io/badge/tests-34%20passing-brightgreen) ![Zero dependencies](https://img.shields.io/badge/dependencies-none%20(stdlib%20only)-blue) ![DDD + Object Calisthenics](https://img.shields.io/badge/design-DDD%20%2B%20Object%20Calisthenics-purple)
+[![CI](https://github.com/1001adrian/mini-cms/actions/workflows/ci.yml/badge.svg)](https://github.com/1001adrian/mini-cms/actions/workflows/ci.yml) ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white) ![34 tests](https://img.shields.io/badge/tests-41%20passing-brightgreen) ![Zero dependencies](https://img.shields.io/badge/dependencies-none%20(stdlib%20only)-blue) ![DDD + Object Calisthenics](https://img.shields.io/badge/design-DDD%20%2B%20Object%20Calisthenics-purple)
 
 </div>
 
@@ -14,7 +14,7 @@ reject. This mini CMS gets those decisions right — **draft/published
 lifecycle, unique accent-folded slugs, tags and categories, accent-insensitive
 search, pagination, strict JSON import/export and static HTML export** — over
 SQLite with **zero dependencies**, a **DDD editorial-publishing core** shaped
-by **Object Calisthenics**, **34 tests** and CI on every push. It reflects, at
+by **Object Calisthenics**, **41 tests** and CI on every push. It reflects, at
 teaching scale, the CMS configuration and content management work I did
 professionally with Plone in the Brazilian federal government.
 
@@ -74,7 +74,9 @@ python3 -m unittest discover -v
 - **Unique slugs.** Derived from the title with accents folded
   (`Serviço Digital!` → `servico-digital`). Collisions get numeric suffixes
   (`news`, `news-2`, `news-3`), including collisions on JSON import and a
-  retry if the database unique constraint fires anyway.
+  retry if the database unique constraint fires anyway. The slug `index`
+  is reserved for the exported site index, so a post titled "Index" gets
+  `index-2` instead of having its page overwritten by `index.html`.
 - **Tags and categories.** Many-to-many, persisted in join tables. Tags are
   normalized to slug form and deduplicated (`Python 3` → `python-3`);
   categories keep their display name but deduplicate case/accent-insensitively
@@ -131,7 +133,12 @@ python3 cms.py import-json --db other.db posts.json
 ```
 
 Invalid input (empty title, unknown post, malformed JSON, bad page numbers)
-prints `error: ...` to stderr and exits with status 2.
+prints `error: ...` to stderr and exits with status 2 — never a traceback,
+including for oversized ids, a corrupt or unwritable database file, or a
+deeply nested import file. Titles, categories and bodies reject terminal
+control characters (ANSI escapes, bidi controls; bodies keep paragraph
+breaks and tabs), so stored text cannot inject escape sequences or fake
+output lines when listed, and error messages are sanitized before printing.
 
 ## Python API example
 
@@ -331,7 +338,7 @@ sense rather than purism:
    `Post` aggregate protecting its invariants and emitting domain events,
    repositories separating domain from persistence (SQLite and in-memory),
    domain services for slug allocation and search, and an application
-   service coordinating use cases. The test suite grew from 5 to 34 tests
+   service coordinating use cases. The test suite grew from 5 to 41 tests
    across these steps. All of it is study/portfolio work done in days,
    not a product with users.
 
